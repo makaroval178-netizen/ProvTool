@@ -1,0 +1,15 @@
+# локальные данные и артефакты сборки
+__pycache__/
+*.pyc
+settings.enc
+settings.tmp
+configs/
+dist/
+build/
+*.spec
+ProvTool_old_backup.exe
+_provtool_update.bat
+
+# приватное: скрипт восстановления и ключи
+_restore_src.py
+obf/
