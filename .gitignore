@@ -15,3 +15,7 @@ _restore_src.py
 obf/
 NUL
 nul
+
+# исходники только в зашифрованном виде (obf/*.enc)
+*.py
+!obf/main.py
