@@ -20,3 +20,4 @@ nul
 *.py
 !obf/main.py
 README.md
+provtool.log
