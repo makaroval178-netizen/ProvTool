@@ -19,3 +19,4 @@ nul
 # исходники только в зашифрованном виде (obf/*.enc)
 *.py
 !obf/main.py
+README.md
