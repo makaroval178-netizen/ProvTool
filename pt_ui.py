@@ -320,6 +320,10 @@ class App(ctk.CTk):
         if hidden:
             # Autostart: stay in background, only a tray icon is visible.
             self.withdraw()
+            try:
+                self.overrideredirect(True)
+            except Exception:
+                pass
 
     # ---------- Window placement ----------
     def _center_window(self):
@@ -413,6 +417,11 @@ class App(ctk.CTk):
                 self._center_window()
         else:
             self._center_window()
+        # restore normal frame so the taskbar button comes back
+        try:
+            self.overrideredirect(False)
+        except Exception:
+            pass
         self.deiconify()
         self.lift()
         try:
@@ -1558,7 +1567,12 @@ class App(ctk.CTk):
             if not getattr(self, 'tray_icon', None):
                 self._setup_tray()
             if getattr(self, 'tray_icon', None) is not None:
+                # Hide the window AND its taskbar button completely.
                 self.withdraw()
+                try:
+                    self.overrideredirect(True)
+                except Exception:
+                    pass
             else:
                 # Tray unavailable: minimize instead of hiding completely.
                 self.iconify()
