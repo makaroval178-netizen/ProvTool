@@ -261,6 +261,12 @@ class App(ctk.CTk):
         super().__init__()
         self.hidden_start = hidden
         self.tray_icon = None
+        if hidden:
+            # Hide immediately before any window can appear on the taskbar.
+            try:
+                self.withdraw()
+            except Exception:
+                pass
         self.settings = load_settings()
         # Older versions stored the config file itself; now we store its folder.
         stored = str(self.settings.get("game_config_path", "")).strip()
@@ -318,10 +324,39 @@ class App(ctk.CTk):
         # the program keeps working in the tray (autostart mode too).
         self.after(150, self._setup_tray)
         if hidden:
-            # Autostart: stay in background, only a tray icon is visible.
+            # Stay in background: only the tray icon is visible.
+            self.after(250, lambda: self._hide_to_tray(set_status=False))
+
+    # ---------- Taskbar / tray hiding (Win32) ----------
+    def _win32_hwnd(self):
+        """Return the real top-level HWND of this Tk window (hex string -> int)."""
+        try:
+            return int(self.wm_frame(), 16)
+        except Exception:
+            return None
+
+    def _win32_show(self, hwnd, cmd):
+        try:
+            ctypes.windll.user32.ShowWindow(hwnd, cmd)
+        except Exception:
+            pass
+
+    def _hide_to_tray(self, set_status=True):
+        """Fully remove the window (and its taskbar button) while staying alive."""
+        try:
             self.withdraw()
+        except Exception:
+            pass
+        hwnd = self._win32_hwnd()
+        if hwnd:
+            self._win32_show(hwnd, 0)  # SW_HIDE
+        try:
+            self.overrideredirect(True)
+        except Exception:
+            pass
+        if set_status:
             try:
-                self.overrideredirect(True)
+                self.status_dot.configure(text="Свёрнуто в трей")
             except Exception:
                 pass
 
@@ -423,6 +458,9 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.deiconify()
+        hwnd = self._win32_hwnd()
+        if hwnd:
+            self._win32_show(hwnd, 5)  # SW_SHOW
         self.lift()
         try:
             self.status_dot.configure(text="Работает")
@@ -1567,19 +1605,15 @@ class App(ctk.CTk):
             if not getattr(self, 'tray_icon', None):
                 self._setup_tray()
             if getattr(self, 'tray_icon', None) is not None:
-                # Hide the window AND its taskbar button completely.
-                self.withdraw()
-                try:
-                    self.overrideredirect(True)
-                except Exception:
-                    pass
+                # Remove the window and its taskbar button completely.
+                self._hide_to_tray()
             else:
                 # Tray unavailable: minimize instead of hiding completely.
                 self.iconify()
-            try:
-                self.status_dot.configure(text="Свёрнуто в трей")
-            except Exception:
-                pass
+                try:
+                    self.status_dot.configure(text="Свёрнуто в трей")
+                except Exception:
+                    pass
             return
 
         self._stop_event.set()
@@ -1632,7 +1666,9 @@ def main():
     except Exception:
         pass
 
-    app = App(hidden=hidden)
+    # Always start in the background: the program lives in the tray.
+    # The window opens only when the user clicks "Показать ProvTool".
+    app = App(hidden=True)
     app.mainloop()
 
 
