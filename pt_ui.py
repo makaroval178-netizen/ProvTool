@@ -186,15 +186,9 @@ class LauncherOverlay(ctk.CTkToplevel):
 
         self.render_configs(configs)
 
-        # position bottom-right
-        self.update_idletasks()
-        sw = self.winfo_screenwidth()
-        sh = self.winfo_screenheight()
-        w = self.winfo_width()
-        h = self.winfo_height()
-        x = max(20, sw - w - 30)
-        y = max(20, sh - h - 80)
-        self.geometry(f"+{x}+{y}")
+        # position centered on screen (re-center once real size is known)
+        self.after(250, self._center_self)
+        self._center_self()
 
         # drag support
         self.card.bind("<Button-1>", self._start_drag)
@@ -229,6 +223,19 @@ class LauncherOverlay(ctk.CTkToplevel):
 
     def set_status(self, text, ok=True):
         self.status.configure(text=text, text_color=self.theme["success"] if ok else self.theme["danger"])
+
+    def _center_self(self):
+        try:
+            self.update_idletasks()
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+            w = max(self.winfo_width(), 380)
+            h = max(self.winfo_height(), 300)
+            x = max(0, (sw - w) // 2)
+            y = max(0, (sh - h) // 2)
+            self.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
 
     def _apply(self, name):
         self.on_apply(name, self)
