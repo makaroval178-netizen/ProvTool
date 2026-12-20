@@ -20,6 +20,8 @@ THEMES = {
         "danger": "#ff5c7a",
         "success": "#3dd68c",
         "warn": "#ffcc66",
+        "on_accent": "#ffffff",
+        "switch_button": "#ffffff",
     },
     "light": {
         "bg": "#f5f6fa",
@@ -35,6 +37,8 @@ THEMES = {
         "danger": "#e0465f",
         "success": "#1ea86a",
         "warn": "#d89a2b",
+        "on_accent": "#ffffff",
+        "switch_button": "#ffffff",
     }
 }
 
@@ -44,33 +48,40 @@ def hex_to_rgb(h):
     return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
 
 
-# Deterministic color map for instant, glitch-free theme switching:
-# every theme color maps to its counterpart in the other theme.
-COLOR_MAP = {}
-for _key in THEMES["dark"]:
-    COLOR_MAP[THEMES["dark"][_key].lower()] = THEMES["light"][_key]
-    COLOR_MAP[THEMES["light"][_key].lower()] = THEMES["dark"][_key]
+def build_color_map(old: dict, new: dict) -> dict:
+    """Directional map: every color of the old palette -> same slot in the new one."""
+    remap = {}
+    for key, value in old.items():
+        if key in ("on_accent", "switch_button"):
+            continue  # white on accent stays white
+        remap[str(value).lower()] = new[key]
+    return remap
+
 
 # Properties to remap per widget class
 _RECOLOR_PROPS = {
-    "CTkFrame": ("fg_color", "border_color"),
-    "CTkLabel": ("text_color", "fg_color"),
-    "CTkButton": ("fg_color", "hover_color", "text_color", "border_color", "text_color.disabled"),
-    "CTkEntry": ("fg_color", "border_color", "text_color", "placeholder_text_color", "border_color.disabled"),
-    "CTkSwitch": ("fg_color", "progress_color", "button_color", "text_color", "border_color"),
-    "CTkScrollableFrame": ("fg_color", "border_color"),
-    "CTkOptionMenu": ("fg_color", "button_color", "text_color"),
-    "CTkProgressBar": ("fg_color", "progress_color", "border_color"),
+    "CTkFrame": ("fg_color", "bg_color", "border_color"),
+    "CTkLabel": ("text_color", "fg_color", "bg_color"),
+    "CTkButton": ("fg_color", "bg_color", "hover_color", "text_color", "border_color", "text_color.disabled"),
+    "CTkEntry": ("fg_color", "bg_color", "border_color", "text_color", "placeholder_text_color", "border_color.disabled"),
+    "CTkSwitch": ("fg_color", "bg_color", "progress_color", "button_color", "text_color", "border_color"),
+    "CTkScrollableFrame": ("fg_color", "bg_color", "border_color"),
+    "CTkOptionMenu": ("fg_color", "bg_color", "button_color", "text_color"),
+    "CTkProgressBar": ("fg_color", "bg_color", "progress_color", "border_color"),
 }
 
 
-def _remap_color(value):
-    if not isinstance(value, str):
+def _remap_color(value, prop="", color_map=None):
+    if not isinstance(value, str) or not color_map:
         return None
     v = value.strip().lower()
     if v in ("transparent", ""):
         return None
-    return COLOR_MAP.get(v)
+    # White text/knobs sit on the accent color and must stay white in both themes.
+    # (In the light theme "surface" is also #ffffff, so we must not remap white here.)
+    if v == "#ffffff" and prop in ("text_color", "button_color", "button_hover_color", "text_color.disabled"):
+        return None
+    return color_map.get(v)
 
 
 def blend(c1, c2, t):
@@ -155,7 +166,7 @@ class LauncherOverlay(ctk.CTkToplevel):
                            font=ctk.CTkFont(size=12), text_color=self.theme["muted"])
         sub.pack(anchor="w", padx=16, pady=(0, 8))
 
-        self.btns_frame = ctk.CTkScrollableFrame(self.card, fg_color="transparent",
+        self.btns_frame = ctk.CTkScrollableFrame(self.card, fg_color=self.theme["surface"],
                                                   width=360, height=220, corner_radius=0)
         self.btns_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
@@ -258,7 +269,9 @@ class App(ctk.CTk):
             if p.is_file() or p.name.lower() == "coreconfig.xml":
                 self.settings["game_config_path"] = str(p.parent)
         self.theme_name = self.settings.get("theme", "dark")
-        self.theme = THEMES.get(self.theme_name, THEMES["dark"])
+        if self.theme_name not in THEMES:
+            self.theme_name = "dark"  # тема по умолчанию — тёмная
+        self.theme = THEMES[self.theme_name]
         ctk.set_appearance_mode("Dark" if self.theme_name == "dark" else "Light")
 
         self.title(APP_NAME)
@@ -280,7 +293,8 @@ class App(ctk.CTk):
             _sw0 = self.winfo_screenwidth()
         except Exception:
             _sw0 = 1280
-        self._wrap = max(260, min(560, int(_sw0 * 0.30)))
+        self._wrap = max(200, min(320, int(_sw0 * 0.22)))
+        self._wrap_wide = max(360, min(900, int(_sw0 * 0.56)))
 
         self._build_ui()
         self._apply_theme(initial=True)
@@ -300,10 +314,12 @@ class App(ctk.CTk):
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
+        # Tray icon lives always: closing the window only hides it,
+        # the program keeps working in the tray (autostart mode too).
+        self.after(150, self._setup_tray)
         if hidden:
             # Autostart: stay in background, only a tray icon is visible.
             self.withdraw()
-            self.after(150, self._setup_tray)
 
     # ---------- Window placement ----------
     def _center_window(self):
@@ -317,7 +333,9 @@ class App(ctk.CTk):
         y = max(0, (sh - h) // 2)
         self.geometry(f"{w}x{h}+{x}+{y}")
         # text wrap length adapted to the screen
-        self._wrap = max(260, min(560, int(sw * 0.30)))
+        # narrow card wrap (configs page) and wide wrap (full-width cards)
+        self._wrap = max(200, min(320, int(sw * 0.22)))
+        self._wrap_wide = max(360, min(900, int(sw * 0.56)))
 
     def _on_resize(self, event=None):
         # Debounced geometry saving: no heavy work during resize -> no lag.
@@ -359,6 +377,8 @@ class App(ctk.CTk):
             return None
 
     def _setup_tray(self):
+        if getattr(self, "tray_icon", None) is not None:
+            return
         try:
             import pystray
             img = self._make_tray_image()
@@ -377,7 +397,22 @@ class App(ctk.CTk):
         self.after(0, self._show_window)
 
     def _show_window(self):
-        self._center_window()
+        geom = str(self.settings.get("geometry", "")).strip()
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        if geom and "x" in geom:
+            try:
+                wh = geom.split("+")[0]
+                w, h = (int(x) for x in wh.split("x"))
+                w = max(640, min(1600, w))
+                h = max(480, min(1200, h))
+                x = max(0, min((sw - w) // 2, (sw - w)))
+                y = max(0, min((sh - h) // 2, (sh - h)))
+                self.geometry(f"{w}x{h}+{x}+{y}")
+            except Exception:
+                self._center_window()
+        else:
+            self._center_window()
         self.deiconify()
         self.lift()
         try:
@@ -512,7 +547,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(left, text="Папка с конфигом игры", font=ctk.CTkFont(size=16, weight="bold"),
                      text_color=self.theme["text"]).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 4))
         ctk.CTkLabel(left, text="Выберите папку, в которой лежит coreconfig.xml. Именно он будет заменяться.",
-                     font=ctk.CTkFont(size=12), text_color=self.theme["muted"], wraplength=self._wrap, justify="left").grid(
+                     font=ctk.CTkFont(size=12), text_color=self.theme["muted"], wraplength=self._wrap,
+                     justify="left", anchor="w").grid(
             row=1, column=0, sticky="w", padx=20, pady=(0, 12))
 
         path_row = ctk.CTkFrame(left, fg_color="transparent")
@@ -533,7 +569,8 @@ class App(ctk.CTk):
         self.configs_count_lbl = ctk.CTkLabel(left, text="Сохранённые конфиги", font=ctk.CTkFont(size=15, weight="bold"),
                      text_color=self.theme["text"])
         self.configs_count_lbl.grid(row=3, column=0, sticky="w", padx=20, pady=(20, 6))
-        self.configs_scroll = ctk.CTkScrollableFrame(left, fg_color="transparent", corner_radius=0)
+        self.configs_scroll = ctk.CTkScrollableFrame(left, fg_color=self.theme["surface"],
+                                                     corner_radius=0)
         self.configs_scroll.grid(row=4, column=0, sticky="nsew", padx=10, pady=(0, 10))
         left.grid_rowconfigure(4, weight=1)
 
@@ -558,7 +595,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(right, text="Добавить конфиг", font=ctk.CTkFont(size=16, weight="bold"),
                      text_color=self.theme["text"]).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 4))
         ctk.CTkLabel(right, text="Загрузите файл coreconfig и дайте ему понятное имя (например, аккаунт).",
-                     font=ctk.CTkFont(size=12), text_color=self.theme["muted"], wraplength=self._wrap, justify="left").grid(
+                     font=ctk.CTkFont(size=12), text_color=self.theme["muted"], wraplength=self._wrap,
+                     justify="left", anchor="w").grid(
             row=1, column=0, sticky="w", padx=20, pady=(0, 12))
 
         self.new_config_name = StringVar()
@@ -587,7 +625,8 @@ class App(ctk.CTk):
                       command=self._save_config).grid(row=4, column=0, sticky="ew", padx=20, pady=16)
 
         hint = ctk.CTkLabel(right, text=f"Совет: можно сохранить до {MAX_CONFIGS} конфигов и переключать их при запуске лаунчера.",
-                            font=ctk.CTkFont(size=11), text_color=self.theme["muted"], wraplength=self._wrap, justify="left")
+                            font=ctk.CTkFont(size=11), text_color=self.theme["muted"], wraplength=self._wrap,
+                            justify="left", anchor="w")
         hint.grid(row=5, column=0, sticky="w", padx=20, pady=(0, 18))
 
         # Right bottom: quick info
@@ -601,7 +640,7 @@ class App(ctk.CTk):
                      "- При обнаружении 'Province Launcher' появится окно выбора конфига.\n"
                      "- Нажмите 'Применить' - файл будет заменён перед запуском игры.")
         ctk.CTkLabel(info, text=info_text, font=ctk.CTkFont(size=12), text_color=self.theme["muted"],
-                     justify="left", anchor="w").grid(row=1, column=0, sticky="w", padx=20, pady=(0, 16))
+                     justify="left", anchor="w", wraplength=self._wrap).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 16))
 
         self.selected_config = StringVar(value=self.settings.get("last_selected_config", ""))
         self._refresh_configs_list()
@@ -620,7 +659,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(card, text="Автоочистка старых видео", font=ctk.CTkFont(size=16, weight="bold"),
                      text_color=self.theme["text"]).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 4))
         ctk.CTkLabel(card, text="ProvTool будет автоматически удалять старые видео из выбранной папки.",
-                     font=ctk.CTkFont(size=12), text_color=self.theme["muted"]).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 12))
+                     font=ctk.CTkFont(size=12), text_color=self.theme["muted"], wraplength=self._wrap_wide,
+                     justify="left", anchor="w").grid(row=1, column=0, sticky="w", padx=20, pady=(0, 12))
 
         self.cleanup_enabled_var = BooleanVar(value=bool(self.settings.get("cleanup_enabled", False)))
         toggle_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -684,7 +724,7 @@ class App(ctk.CTk):
                      text_color=self.theme["text"]).grid(row=0, column=0, sticky="w", padx=20, pady=(16, 6))
         self.cleanup_status = ctk.CTkLabel(status_card, text="Автоочистка проверяется при запуске и затем каждые 30 минут.",
                                            font=ctk.CTkFont(size=12), text_color=self.theme["muted"],
-                                           justify="left", wraplength=self._wrap * 2)
+                                           justify="left", anchor="w", wraplength=self._wrap_wide)
         self.cleanup_status.grid(row=1, column=0, sticky="w", padx=20, pady=(0, 16))
 
     def _build_settings_page(self):
@@ -724,7 +764,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(auto_row, text="Запускать вместе с Windows", font=ctk.CTkFont(size=14, weight="bold"),
                      text_color=self.theme["text"]).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(auto_row, text="ProvTool будет автоматически запускаться при входе в систему", font=ctk.CTkFont(size=12),
-                     text_color=self.theme["muted"]).grid(row=1, column=0, sticky="w")
+                     text_color=self.theme["muted"], wraplength=self._wrap_wide, justify="left",
+                     anchor="w").grid(row=1, column=0, sticky="w")
         self.autostart_var = BooleanVar(value=bool(self.settings.get("autostart", True)))
         self.autostart_switch = ctk.CTkSwitch(auto_row, text="Вкл", variable=self.autostart_var,
                                               command=self._on_autostart_toggle,
@@ -740,7 +781,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(launch_row, text="Путь к Province Launcher (необязательно)", font=ctk.CTkFont(size=14, weight="bold"),
                      text_color=self.theme["text"]).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(launch_row, text="Если выбрать файл лаунчера, его запуск будет отслеживаться точнее", font=ctk.CTkFont(size=12),
-                     text_color=self.theme["muted"]).grid(row=1, column=0, sticky="w")
+                     text_color=self.theme["muted"], wraplength=self._wrap_wide, justify="left",
+                     anchor="w").grid(row=1, column=0, sticky="w")
         lrow = ctk.CTkFrame(launch_row, fg_color="transparent")
         lrow.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         lrow.grid_columnconfigure(0, weight=1)
@@ -784,7 +826,7 @@ class App(ctk.CTk):
         ctk.CTkLabel(info, text="Данные программы", font=ctk.CTkFont(size=15, weight="bold"),
                      text_color=self.theme["text"]).grid(row=0, column=0, sticky="w", padx=20, pady=(16, 8))
         ctk.CTkLabel(info, text=f"Папка программы: {APP_DIR}", font=ctk.CTkFont(size=12),
-                     text_color=self.theme["muted"], wraplength=self._wrap * 2, justify="left").grid(row=1, column=0, sticky="w", padx=20, pady=2)
+                     text_color=self.theme["muted"], wraplength=self._wrap_wide, justify="left", anchor="w").grid(row=1, column=0, sticky="w", padx=20, pady=2)
         ctk.CTkLabel(info, text=f"Настройки: {SETTINGS_FILE.name} (зашифровано)", font=ctk.CTkFont(size=12),
                      text_color=self.theme["muted"]).grid(row=2, column=0, sticky="w", padx=20, pady=2)
         ctk.CTkLabel(info, text=f"Конфиги: папка configs/", font=ctk.CTkFont(size=12),
@@ -793,6 +835,7 @@ class App(ctk.CTk):
 
     # ---------- Navigation / Theme ----------
     def show_page(self, key):
+        self._current_page = key
         for k, frame in self.pages.items():
             if k == key:
                 frame.grid(row=0, column=0, sticky="nsew")
@@ -827,37 +870,40 @@ class App(ctk.CTk):
             return
         if new == self.theme_name:
             return
+        old = getattr(self, "_applied_theme", self.theme_name)
         self.theme_name = new
         self.settings["theme"] = new
         self.theme = THEMES[new]
         ctk.set_appearance_mode("Dark" if new == "dark" else "Light")
-        self._apply_theme()
+        self._apply_theme(old_name=old)
         save_settings(self.settings)
         self._toast("Тема переключена", "info")
 
-    def _apply_theme(self, initial=False):
+    def _apply_theme(self, initial=False, old_name=None):
         t = self.theme
+        # remember the visible page BEFORE recolor (hidden frames may lose winfo_manager)
+        current = getattr(self, "_current_page", None)
+        if current not in self.pages:
+            current = "configs"
+
+        # Directional recolor ONLY when actually switching themes: old palette -> new palette.
+        # (A symmetric map would flip colors back on every call — that broke light/dark.)
+        if old_name and old_name in THEMES and old_name != self.theme_name:
+            self._recolor_tree(self, build_color_map(THEMES[old_name], t))
+        self._applied_theme = self.theme_name
+
         self.configure(fg_color=t["bg"])
         self.theme_btn.configure(fg_color=t["surface2"], hover_color=t["surface_hover"], text_color=t["text"],
                                  text=("Тёмная" if self.theme_name == "light" else "Светлая"))
         # sync switch without re-triggering the command
         if hasattr(self, "theme_switch_var"):
             self.theme_switch_var.set(self.theme_name == "light")
-        # deterministic recolor of the whole widget tree
-        self._recolor_tree(self)
-        # re-highlight current nav
-        current = "configs"
-        for k, frame in self.pages.items():
-            try:
-                if frame.winfo_manager():
-                    current = k
-                    break
-            except Exception:
-                pass
+        self._fix_scrollables(self)
+        # restore nav highlight + page title
         self.show_page(current)
 
-    def _recolor_tree(self, widget):
-        """Remap theme colors across all widgets using COLOR_MAP (no heuristics)."""
+    def _recolor_tree(self, widget, color_map):
+        """Remap old-theme colors to the new palette across all widgets."""
         for child in widget.winfo_children():
             try:
                 cls = type(child).__name__
@@ -869,7 +915,7 @@ class App(ctk.CTk):
                             cur = child.cget(prop)
                         except Exception:
                             continue
-                        mapped = _remap_color(cur)
+                        mapped = _remap_color(cur, prop, color_map)
                         if mapped:
                             updates[prop] = mapped
                     if updates:
@@ -877,7 +923,40 @@ class App(ctk.CTk):
             except Exception:
                 pass
             try:
-                self._recolor_tree(child)
+                self._recolor_tree(child, color_map)
+            except Exception:
+                pass
+
+    def _fix_scrollables(self, widget):
+        """CTkScrollableFrame is a raw tk.Frame with its own canvas:
+        neither follows the CTk theme, so recolor them manually."""
+        import tkinter as tk
+        t = self.theme
+        for child in widget.winfo_children():
+            try:
+                if isinstance(child, ctk.CTkScrollableFrame):
+                    bg = t["surface"]
+                    try:
+                        tk.Frame.configure(child, bg=bg)
+                    except Exception:
+                        pass
+                    try:
+                        child._parent_frame.configure(fg_color=bg, border_color=t["border"])
+                    except Exception:
+                        pass
+                    try:
+                        child._parent_canvas.configure(bg=bg)
+                    except Exception:
+                        pass
+                    try:
+                        child._scrollbar.configure(fg_color=t["surface2"], button_color=t["border"],
+                                                   button_hover_color=t["accent"])
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                self._fix_scrollables(child)
             except Exception:
                 pass
 
@@ -1476,10 +1555,17 @@ class App(ctk.CTk):
         # Closing the window hides it to tray; the program keeps running.
         if not exit_app:
             self._hide_overlay()
-            self.withdraw()
-            self.status_dot.configure(text="Свёрнуто в трей")
             if not getattr(self, 'tray_icon', None):
                 self._setup_tray()
+            if getattr(self, 'tray_icon', None) is not None:
+                self.withdraw()
+            else:
+                # Tray unavailable: minimize instead of hiding completely.
+                self.iconify()
+            try:
+                self.status_dot.configure(text="Свёрнуто в трей")
+            except Exception:
+                pass
             return
 
         self._stop_event.set()
