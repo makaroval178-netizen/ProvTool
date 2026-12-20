@@ -1666,9 +1666,9 @@ def main():
     except Exception:
         pass
 
-    # Always start in the background: the program lives in the tray.
-    # The window opens only when the user clicks "Показать ProvTool".
-    app = App(hidden=True)
+    # Manual start (exe / desktop shortcut): open the window.
+    # Autostart (--autostart-hidden): stay in the background, tray only.
+    app = App(hidden=hidden)
     app.mainloop()
 
 
