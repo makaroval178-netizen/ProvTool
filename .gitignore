@@ -13,3 +13,5 @@ _provtool_update.bat
 # приватное: скрипт восстановления и ключи
 _restore_src.py
 obf/
+NUL
+nul
