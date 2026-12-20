@@ -605,27 +605,40 @@ def install_update_and_restart(new_exe_path: str) -> tuple[bool, str]:
         return False, f"Ошибка обновления: {e}"
 
 
-# --- online users counter (best effort, public countapi) ---
-def report_and_count_users(timeout: float = 5.0) -> tuple[int | None, str]:
-    """Ping the counter service and read the current visit count.
+# --- online users counter (best effort, public abacus counter) ---
+_COUNTER_BASE = "https://abacus.jasoncameron.dev"
+_COUNTER_NS = "provtool-app"
+_COUNTER_KEY = "opens"
+
+
+def report_and_count_users(timeout: float = 6.0) -> tuple[int | None, str]:
+    """Register a launch and read the total counter value.
 
     Returns (count_or_None, message). Offline -> (None, ...) without crashing.
     """
     try:
         import urllib.request, json as _json
-        base = "https://api.countapi.xyz"
-        key = "provtool-users"
-        req = urllib.request.Request(f"{base}/hit/{key}", headers={"User-Agent": "ProvTool"})
+        url = f"{_COUNTER_BASE}/hit/{_COUNTER_NS}/{_COUNTER_KEY}"
+        req = urllib.request.Request(url, headers={"User-Agent": "ProvTool"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            _json.loads(resp.read().decode("utf-8"))
-        req2 = urllib.request.Request(f"{base}/get/{key}", headers={"User-Agent": "ProvTool"})
-        with urllib.request.urlopen(req2, timeout=timeout) as resp2:
-            data = _json.loads(resp2.read().decode("utf-8"))
+            data = _json.loads(resp.read().decode("utf-8"))
         value = data.get("value")
         if isinstance(value, int):
             return value, "Счётчик доступен."
         return None, "Счётчик вернул неожиданный ответ."
     except Exception:
+        # try read-only get as a second chance
+        try:
+            import urllib.request, json as _json
+            url = f"{_COUNTER_BASE}/get/{_COUNTER_NS}/{_COUNTER_KEY}"
+            req = urllib.request.Request(url, headers={"User-Agent": "ProvTool"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = _json.loads(resp.read().decode("utf-8"))
+            value = data.get("value")
+            if isinstance(value, int):
+                return value, "Счётчик доступен (без инкремента)."
+        except Exception:
+            pass
         return None, "Нет связи со счётчиком (программа работает корректно)."
 
 

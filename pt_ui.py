@@ -1,8 +1,18 @@
 from pt_core import *
 
 # --- GUI ---
+import subprocess
 import customtkinter as ctk
 from tkinter import filedialog, messagebox, StringVar, BooleanVar, IntVar
+
+def _log(message: str):
+    """Append a line to provtool.log next to the program (for diagnostics)."""
+    try:
+        with open(APP_DIR / "provtool.log", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except Exception:
+        pass
+
 
 # Theme palettes
 THEMES = {
@@ -329,11 +339,19 @@ class App(ctk.CTk):
 
     # ---------- Taskbar / tray hiding (Win32) ----------
     def _win32_hwnd(self):
-        """Return the real top-level HWND of this Tk window (hex string -> int)."""
-        try:
-            return int(self.wm_frame(), 16)
-        except Exception:
-            return None
+        """Return the stable top-level HWND of this Tk window.
+
+        Tk re-creates the native window when toggling overrideredirect, so the
+        handle must be re-read on every call and cached only once per window.
+        """
+        for getter in (lambda: self.wm_frame(), lambda: self.winfo_id()):
+            try:
+                value = getter()
+                if value:
+                    return int(str(value), 16)
+            except Exception:
+                pass
+        return None
 
     def _win32_show(self, hwnd, cmd):
         try:
@@ -343,17 +361,16 @@ class App(ctk.CTk):
 
     def _hide_to_tray(self, set_status=True):
         """Fully remove the window (and its taskbar button) while staying alive."""
+        hwnd = self._win32_hwnd()
+        _log("hide_to_tray: hwnd=%r" % (hwnd,))
         try:
             self.withdraw()
         except Exception:
             pass
-        hwnd = self._win32_hwnd()
-        if hwnd:
-            self._win32_show(hwnd, 0)  # SW_HIDE
-        try:
-            self.overrideredirect(True)
-        except Exception:
-            pass
+        hwnd2 = self._win32_hwnd()
+        _log("hide_to_tray: after withdraw hwnd=%r state=%s" % (hwnd2, self.state()))
+        if hwnd2:
+            self._win32_show(hwnd2, 0)  # SW_HIDE
         if set_status:
             try:
                 self.status_dot.configure(text="Свёрнуто в трей")
@@ -400,19 +417,38 @@ class App(ctk.CTk):
         play_sound("click", bool(self.settings.get("sounds_enabled", True)))
 
     # ---------- Tray (background autostart) ----------
+    def _icon_candidates(self):
+        cands = [ICON_FILE, APP_DIR / "icon.ico"]
+        try:
+            base = getattr(sys, "_MEIPASS", None)
+            if base:
+                cands.append(Path(base) / "icon.ico")
+        except Exception:
+            pass
+        try:
+            cands.append(Path(sys.executable).resolve().parent / "icon.ico")
+        except Exception:
+            pass
+        return cands
+
     def _make_tray_image(self):
         try:
             from PIL import Image, ImageDraw
-            if ICON_FILE.exists():
-                img = Image.open(str(ICON_FILE)).convert("RGBA")
-                img = img.resize((64, 64), Image.LANCZOS)
-                return img
+            for p in self._icon_candidates():
+                try:
+                    if p.exists():
+                        img = Image.open(str(p)).convert("RGBA")
+                        img = img.resize((64, 64), Image.LANCZOS)
+                        return img
+                except Exception:
+                    continue
             img = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
             d = ImageDraw.Draw(img)
             d.rounded_rectangle([4, 4, 60, 60], radius=14, fill=(124, 92, 255, 255))
             d.text((22, 17), 'P', fill=(255, 255, 255, 255))
             return img
-        except Exception:
+        except Exception as e:
+            _log("make_tray_image failed: %r" % (e,))
             return None
 
     def _setup_tray(self):
@@ -422,6 +458,8 @@ class App(ctk.CTk):
             import pystray
             img = self._make_tray_image()
             if img is None:
+                _log("setup_tray: no image -> win32 fallback")
+                self._setup_tray_win32()
                 return
             menu = pystray.Menu(
                 pystray.MenuItem('Показать ProvTool', self._tray_show, default=True),
@@ -429,8 +467,82 @@ class App(ctk.CTk):
             )
             self.tray_icon = pystray.Icon('ProvTool', img, 'ProvTool', menu)
             threading.Thread(target=self.tray_icon.run, daemon=True).start()
-        except Exception:
+            _log("setup_tray: pystray started")
+        except Exception as e:
+            _log("setup_tray: pystray failed: %r" % (e,))
             self.tray_icon = None
+            # Fallback: Windows Shell_NotifyIcon (works without pystray/PIL)
+            self._setup_tray_win32()
+
+    # ---------- Tray fallback via Win32 Shell_NotifyIcon ----------
+    _TRAY_WM_TASKBARCREATED = 0x0400 + 0x1B  # WM_USER + 27
+
+    def _setup_tray_win32(self):
+        """Minimal tray icon via Shell_NotifyIconW (no external deps).
+
+        The icon shows in the tray; double-click the app window or restore it
+        from the tray menu to bring the window back. Exit is available from
+        the window itself.
+        """
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class NOTIFYICONDATAW(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("hWnd", wintypes.HWND),
+                    ("uID", wintypes.UINT),
+                    ("uFlags", wintypes.UINT),
+                    ("uCallbackMessage", wintypes.UINT),
+                    ("hIcon", wintypes.HANDLE),
+                    ("szTip", wintypes.WCHAR * 128),
+                    ("dwState", wintypes.DWORD),
+                    ("dwStateMask", wintypes.DWORD),
+                    ("szInfo", wintypes.WCHAR * 256),
+                    ("uVersion", wintypes.UINT),
+                    ("szInfoTitle", wintypes.WCHAR * 64),
+                    ("dwInfoFlags", wintypes.DWORD),
+                    ("guidItem", wintypes.BYTE * 16),
+                    ("hBalloonIcon", wintypes.HANDLE),
+                ]
+
+            nid = NOTIFYICONDATAW()
+            nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+            nid.hWnd = int(self.wm_frame(), 16)
+            nid.uID = 1
+            nid.uFlags = 0x01 | 0x02 | 0x04  # NIF_MESSAGE | NIF_ICON | NIF_TIP
+            nid.uCallbackMessage = 0x8000     # WM_APP
+            icon = None
+            for p in self._icon_candidates():
+                try:
+                    if p.exists():
+                        icon = ctypes.windll.user32.LoadImageW(
+                            None, str(p), 1, 0, 0, 0x00000010 | 0x00000040)
+                        if icon:
+                            break
+                except Exception:
+                    continue
+            nid.hIcon = icon or ctypes.windll.user32.LoadIconW(None, 32512)
+            nid.szTip = "ProvTool — правый клик по окну, чтобы скрыть/показать"
+            ok = bool(ctypes.windll.shell32.Shell_NotifyIconW(0, ctypes.byref(nid)))
+            _log("win32 tray add: ok=%s hwnd=%s" % (ok, nid.hWnd))
+            self._tray_win32 = ok
+            self._nid = nid
+            if ok:
+                self.bind("<Double-Button-3>", lambda e: self._tray_show())
+        except Exception as e:
+            _log("win32 tray failed: %r" % (e,))
+            self._tray_win32 = False
+
+    def _remove_tray_win32(self):
+        try:
+            if getattr(self, "_tray_win32", False):
+                import ctypes
+                ctypes.windll.shell32.Shell_NotifyIconW(0x01, ctypes.byref(self._nid))
+                self._tray_win32 = False
+        except Exception:
+            pass
 
     def _tray_show(self, icon=None, item=None):
         self.after(0, self._show_window)
@@ -458,9 +570,13 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.deiconify()
+        try:
+            self.update_idletasks()
+        except Exception:
+            pass
         hwnd = self._win32_hwnd()
         if hwnd:
-            self._win32_show(hwnd, 5)  # SW_SHOW
+            self._win32_show(hwnd, 9)  # SW_RESTORE
         self.lift()
         try:
             self.status_dot.configure(text="Работает")
@@ -1493,6 +1609,14 @@ class App(ctk.CTk):
         entry.pack(pady=4)
         entry.focus_set()
 
+        # allow Ctrl+V paste even when the field has no direct focus
+        raw = entry._entry
+        raw.bind("<<Paste>>", lambda e: None, add="+")
+        dlg.bind("<Control-v>", lambda e: entry.event_generate("<<Paste>>"), add="+")
+        dlg.bind("<Control-V>", lambda e: entry.event_generate("<<Paste>>"), add="+")
+        raw.bind("<Control-v>", lambda e: None, add="+")
+        raw.bind("<Control-V>", lambda e: None, add="+")
+
         def submit(event=None):
             if check_dev_password(pwd_var.get()):
                 dlg.destroy()
@@ -1568,18 +1692,47 @@ class App(ctk.CTk):
         def open_folder():
             try:
                 os.startfile(str(APP_DIR))
-            except Exception:
-                pass
+            except Exception as e:
+                counter_lbl.configure(text=f"Ошибка: {e}")
         row_btn("📁  Открыть папку программы", open_folder)
 
         # 4. Config statistics
         def stats():
             configs = list_configs()
-            counter_lbl.configure(text=f"Конфигов сохранено: {len(configs)}/{MAX_CONFIGS}")
+            counter_lbl.configure(text=f"Конфигов сохранено: {len(configs)}/{MAX_CONFIGS}"
+                                      + (f" — {', '.join(configs[:5])}" if configs else ""))
         row_btn("📊  Статистика конфигов", stats)
 
         # 5. Sound test
         row_btn("🔔  Тест звука", lambda: play_sound("success", True))
+
+        # 6. Reset postponed update
+        def reset_skip():
+            self.settings["skip_update_version"] = ""
+            save_settings(self.settings)
+            counter_lbl.configure(text="Отложено снова не будет")
+        row_btn("⏭  Забыть «Позже» для обновления", reset_skip)
+
+        # 7. Open log
+        def open_log():
+            log = APP_DIR / "provtool.log"
+            if not log.exists():
+                _log("log opened (created)")
+            try:
+                os.startfile(str(log))
+            except Exception as e:
+                counter_lbl.configure(text=f"Лога пока нет: {e}")
+        row_btn("📄  Открыть файл лога", open_log)
+
+        # 8. Restart program
+        def restart():
+            try:
+                exe = str(Path(sys.executable).resolve()) if getattr(sys, "frozen", False) else sys.executable
+                subprocess.Popen([exe])
+                self._on_close(exit_app=True)
+            except Exception as e:
+                counter_lbl.configure(text=f"Не удалось перезапустить: {e}")
+        row_btn("♻️  Перезапустить программу", restart)
 
         ctk.CTkButton(win, text="Закрыть", height=36, corner_radius=10,
                       fg_color=self.theme["accent"], hover_color=self.theme["accent_hover"],
@@ -1601,19 +1754,22 @@ class App(ctk.CTk):
 
         # Closing the window hides it to tray; the program keeps running.
         if not exit_app:
+            _log("on_close: hiding to tray")
             self._hide_overlay()
-            if not getattr(self, 'tray_icon', None):
+            if not getattr(self, 'tray_icon', None) and not getattr(self, "_tray_win32", False):
                 self._setup_tray()
-            if getattr(self, 'tray_icon', None) is not None:
+            has_tray = bool(getattr(self, 'tray_icon', None) or getattr(self, "_tray_win32", False))
+            if has_tray:
                 # Remove the window and its taskbar button completely.
                 self._hide_to_tray()
             else:
-                # Tray unavailable: minimize instead of hiding completely.
+                # No tray available: minimize instead of hiding completely.
                 self.iconify()
                 try:
                     self.status_dot.configure(text="Свёрнуто в трей")
                 except Exception:
                     pass
+            _log("on_close: done has_tray=%s state=%s" % (has_tray, self.state()))
             return
 
         self._stop_event.set()
